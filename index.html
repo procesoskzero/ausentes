@@ -363,11 +363,17 @@ async function cargarAusentes() {
     const d = new Date(fecha + 'T12:00:00');
     const desde = new Date(d.getTime() - 36*36e5).toISOString();
     const hasta = new Date(d.getTime() + 36*36e5).toISOString();
-    const filtro = `Sector eq '${sector.replace(/'/g,"''")}' and Turno eq '${turno}' and FechaAusencia ge datetime'${desde}' and FechaAusencia le datetime'${hasta}'`;
-    const url = `${SP_BASE}/_api/web/lists/getbytitle('${LIST}')/items?$filter=${encodeURIComponent(filtro)}&$top=200`;
+    // Primero filtrar SharePoint por FechaAusencia (columna indexada).
+    // Sector y Turno se filtran después en el navegador para evitar
+    // SPQueryThrottledException en sectores con mucho histórico.
+    const filtro = `FechaAusencia ge datetime'${desde}' and FechaAusencia le datetime'${hasta}'`;
+    const url = `${SP_BASE}/_api/web/lists/getbytitle('${LIST}')/items?$select=Id,Empleado,NombreCompleto,Title,Sector,Turno,FechaAusencia,Comentarios,Gestionado&$filter=${encodeURIComponent(filtro)}&$top=5000`;
     const data = await spGet(url);
-    // Filtrar al dia local exacto seleccionado
+
+    // Filtrar sector, turno y fecha exacta local
     state.ausentes = (data.value || []).filter(it => {
+      if (it.Sector !== sector) return false;
+      if (it.Turno !== turno) return false;
       if (!it.FechaAusencia) return false;
       const local = new Date(it.FechaAusencia);
       const y = local.getFullYear(), m = String(local.getMonth()+1).padStart(2,'0'), dd = String(local.getDate()).padStart(2,'0');
