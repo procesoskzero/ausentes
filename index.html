@@ -7,7 +7,6 @@
 <meta http-equiv="Pragma" content="no-cache"/>
 <meta http-equiv="Expires" content="0"/>
 <title>Control de Ausencias · KZERO</title>
-<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@2.38.3/lib/msal-browser.min.js"></script>
 <style>
   :root {
     --rojo:#c0392b; --rojo-dark:#962d22; --bg:#f2f2f7; --white:#fff; --text:#1c1c1e;
@@ -218,7 +217,7 @@
         <option value="">Sin motivo</option>
         <option>Reposo</option><option>Falta injustificada</option><option>Permiso</option>
         <option>Licencia Maternidad</option><option>Licencia Paternidad</option><option>Vacaciones</option>
-        <option>No marco</option><option>Otro</option>
+        <option>No marco</option><option>Suspendido</option><option>Otro</option>
       </select>
     </div>
     <div class="toggle-row">
@@ -249,55 +248,25 @@
 
 <script>
 // ============ CONFIG ============
-const msalConfig = {
-  auth: {
-    clientId: 'd4287a9b-ff12-4f4d-9bde-92accef38e68',
-    authority: 'https://login.microsoftonline.com/2e7efaf0-4b14-478f-81db-e1a57a0f4cd1',
-    redirectUri: 'https://procesoskzero.github.io/ausentes/'
-  },
-  cache: { cacheLocation: 'sessionStorage' }
-};
-const loginRequest = { scopes: ['https://procesos.sharepoint.com/AllSites.Manage'] };
-const SP_BASE = 'https://procesos.sharepoint.com/sites/RRHH';
-const LIST = 'Ausentes Diarios';
+const API_BASE = 'https://ausentes-api.procesoskzero.workers.dev';
 
 const SECTORES_T1 = ['PLAYA','EVISCERACION','EMPAQUE','SALA DE CORTES','SALA DE PROCESOS','LIMPIEZA PREOPERACIONAL','ADMINISTRACION DE PRODUCCION'];
 const SECTORES_T2 = ['PLAYA - NOCTURNO','EVISCERACION - NOCTURNO','EMPAQUE - NOCTURNO','SALA DE CORTES - NOCTURNO','SALA DE PROCESOS - NOCTURNO','LIMPIEZA'];
 const ICON = s => s.substring(0,2);
 
-let msalInstance = new msal.PublicClientApplication(msalConfig);
-let state = { turno:1, sectorActual:null, ausenteActual:null, ausentes:[], screens:['home'], gestionado:false, account:null };
+let state = { turno:1, sectorActual:null, ausenteActual:null, ausentes:[], screens:['home'], gestionado:false };
 
 // ============ AUTH ============
 async function init() {
-  await msalInstance.initialize();
-  const resp = await msalInstance.handleRedirectPromise();
-  if (resp && resp.account) { state.account = resp.account; mostrarApp(); return; }
-  const accounts = msalInstance.getAllAccounts();
-  if (accounts.length > 0) { state.account = accounts[0]; mostrarApp(); }
+  mostrarApp();
 }
 
-async function iniciarSesion() {
-  document.getElementById('loginStatus').textContent = 'Conectando...';
-  try { await msalInstance.loginRedirect(loginRequest); }
-  catch(e) { document.getElementById('loginStatus').textContent = 'Error: ' + e.message; }
-}
-
-function cerrarSesion() {
-  if (confirm('¿Cerrar sesión?')) msalInstance.logoutRedirect();
-}
+function iniciarSesion() { mostrarApp(); }
+function cerrarSesion() { salirApp(); }
 
 function salirApp() {
-  // Cierra la pestaña sin cerrar la sesion de Microsoft.
-  // Si el navegador no permite cerrar (pestaña no abierta por script), redirige.
   window.close();
   setTimeout(() => { window.location.href = 'about:blank'; }, 200);
-}
-
-async function getToken() {
-  const req = { ...loginRequest, account: state.account };
-  try { const r = await msalInstance.acquireTokenSilent(req); return r.accessToken; }
-  catch(e) { const r = await msalInstance.acquireTokenPopup(req); return r.accessToken; }
 }
 
 function mostrarApp() {
@@ -307,30 +276,6 @@ function mostrarApp() {
   document.getElementById('fechaSelector').value = hoy.toISOString().split('T')[0];
   setModo('inicio');
   renderSectores();
-}
-
-// ============ SHAREPOINT REST ============
-async function spGet(url) {
-  const token = await getToken();
-  const r = await fetch(url, { headers: { Authorization:`Bearer ${token}`, Accept:'application/json;odata=nometadata' } });
-  if (!r.ok) throw new Error('SP GET ' + r.status);
-  return r.json();
-}
-
-async function spUpdate(itemId, data) {
-  const token = await getToken();
-  const r = await fetch(`${SP_BASE}/_api/web/lists/getbytitle('${LIST}')/items(${itemId})`, {
-    method:'POST',
-    headers:{
-      Authorization:`Bearer ${token}`,
-      Accept:'application/json;odata=nometadata',
-      'Content-Type':'application/json;odata=nometadata',
-      'IF-MATCH':'*',
-      'X-HTTP-Method':'MERGE'
-    },
-    body: JSON.stringify(data)
-  });
-  if (!r.ok && r.status !== 204) throw new Error('SP UPDATE ' + r.status);
 }
 
 // ============ SECTORES ============
@@ -358,30 +303,12 @@ async function cargarAusentes() {
   const turno = `Turno ${state.turno}`;
   document.getElementById('listaAusentes').innerHTML = `<div class="loading"><div class="spinner"></div><span>Cargando...</span></div>`;
   try {
-    // SharePoint guarda en UTC; las fechas se desplazan por zona horaria.
-    // Ampliamos el rango de -1 a +1 dia y luego filtramos por fecha local exacta.
-    const d = new Date(fecha + 'T12:00:00');
-    const desde = new Date(d.getTime() - 36*36e5).toISOString();
-    const hasta = new Date(d.getTime() + 36*36e5).toISOString();
-    // Primero filtrar SharePoint por FechaAusencia (columna indexada).
-    // Sector y Turno se filtran después en el navegador para evitar
-    // SPQueryThrottledException en sectores con mucho histórico.
-    const filtro = `FechaAusencia ge datetime'${desde}' and FechaAusencia le datetime'${hasta}'`;
-    const url = `${SP_BASE}/_api/web/lists/getbytitle('${LIST}')/items?$select=Id,Empleado,NombreCompleto,Title,Sector,Turno,FechaAusencia,Comentarios,Gestionado&$filter=${encodeURIComponent(filtro)}&$top=5000`;
-    const data = await spGet(url);
-
-    // Filtrar sector, turno y fecha exacta local
-    state.ausentes = (data.value || []).filter(it => {
-      if (it.Sector !== sector) return false;
-      if (it.Turno !== turno) return false;
-      if (!it.FechaAusencia) return false;
-      const local = new Date(it.FechaAusencia);
-      const y = local.getFullYear(), m = String(local.getMonth()+1).padStart(2,'0'), dd = String(local.getDate()).padStart(2,'0');
-      return `${y}-${m}-${dd}` === fecha;
-    });
+    const params = new URLSearchParams({ fecha, sector, turno });
+    const r = await fetch(`${API_BASE}/ausentes?${params.toString()}`);
+    if (!r.ok) throw new Error('API ' + r.status);
+    const data = await r.json();
+    state.ausentes = data.value || [];
     renderLista();
-    // Auto-marcar como "Falta injustificada" los que no tienen comentario.
-    // Solo toca los vacios; nunca pisa uno que ya tenga texto.
     await autoMarcarFaltas();
   } catch(e) {
     document.getElementById('listaAusentes').innerHTML = `<div class="empty"><p>Error al cargar: ${e.message}</p></div>`;
@@ -391,15 +318,18 @@ async function cargarAusentes() {
 async function autoMarcarFaltas() {
   const pendientes = state.ausentes.filter(it => !(it.Comentarios && it.Comentarios.trim()));
   if (pendientes.length === 0) return;
-  let cambiados = 0;
-  for (const it of pendientes) {
-    try {
-      await spUpdate(it.Id, { Comentarios: 'Falta injustificada' });
-      it.Comentarios = 'Falta injustificada';
-      cambiados++;
-    } catch(e) {}
-  }
-  if (cambiados > 0) renderLista();
+  const fecha = document.getElementById('fechaSelector').value;
+  try {
+    const r = await fetch(`${API_BASE}/auto-marcar`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fecha, legajos: pendientes.map(p => String(p.Empleado)) })
+    });
+    if (r.ok) {
+      pendientes.forEach(it => { it.Comentarios = 'Falta injustificada'; });
+      renderLista();
+    }
+  } catch(e) {}
 }
 function renderLista() {
   const lista = state.ausentes;
@@ -436,10 +366,10 @@ async function abrirDetalle(idx) {
   document.getElementById('detalleSub').textContent = `Legajo ${it.Empleado||''} · ${it.Sector||''}`;
   document.getElementById('detalleSector').textContent = it.Sector||'';
   document.getElementById('detalleTurno').textContent = it.Turno||'';
-  document.getElementById('detalleDate').textContent = it.FechaAusencia ? new Date(it.FechaAusencia).toLocaleDateString('es-ES') : '';
+  document.getElementById('detalleDate').textContent = it.FechaAusencia ? new Date(it.FechaAusencia.slice(0,10) + 'T12:00:00').toLocaleDateString('es-ES') : '';
   document.getElementById('detalleLegajo').textContent = it.Empleado||'';
   // En SharePoint todo se guarda en Comentarios. Intentamos separar motivo de nota.
-  const MOTIVOS = ['Reposo','Falta injustificada','Permiso','Licencia Maternidad','Licencia Paternidad','Vacaciones','No marco','Otro'];
+  const MOTIVOS = ['Reposo','Falta injustificada','Permiso','Licencia Maternidad','Licencia Paternidad','Vacaciones','No marco','Suspendido','Otro'];
   const com = (it.Comentarios||'').trim();
   let motivoDetectado = '', notaDetectada = com;
   for (const m of MOTIVOS) {
@@ -464,17 +394,11 @@ async function abrirDetalle(idx) {
 async function contarAusencias(legajo) {
   if (!legajo) return;
   try {
-    const filtro = `Empleado eq '${legajo}'`;
-    const url = `${SP_BASE}/_api/web/lists/getbytitle('${LIST}')/items?$filter=${encodeURIComponent(filtro)}&$top=500`;
-    const data = await spGet(url);
-    const items = data.value||[];
-    // Convertir cada FechaAusencia a fecha local (YYYY-MM-DD) corrigiendo zona horaria
-    const fechaLocal = (iso) => {
-      if (!iso) return null;
-      const d = new Date(iso);
-      const y=d.getFullYear(), m=String(d.getMonth()+1).padStart(2,'0'), dd=String(d.getDate()).padStart(2,'0');
-      return `${y}-${m}-${dd}`;
-    };
+    const r = await fetch(`${API_BASE}/historial?legajo=${encodeURIComponent(legajo)}`);
+    if (!r.ok) return;
+    const data = await r.json();
+    const items = data.value || [];
+    const fechaLocal = (iso) => iso ? String(iso).slice(0,10) : null;
     const now = new Date();
     const y=now.getFullYear(), mes=now.getMonth();
     const inicioMes = `${y}-${String(mes+1).padStart(2,'0')}-01`;
@@ -482,11 +406,13 @@ async function contarAusencias(legajo) {
     const fechas = items.map(i=>fechaLocal(i.FechaAusencia)).filter(Boolean);
     document.getElementById('detalleAusMes').textContent = fechas.filter(f=>f>=inicioMes).length;
     document.getElementById('detalleAusSem').textContent = fechas.filter(f=>f>=inicioSem).length;
-    const sorted = items.filter(i=>i.FechaAusencia).sort((a,b)=> new Date(b.FechaAusencia)-new Date(a.FechaAusencia)).slice(0,5);
-    document.getElementById('historialList').innerHTML = sorted.map(i=>`
-      <div class="historial-item"><div class="hist-icon">📅</div>
-      <div><div class="hist-date">${fechaLocal(i.FechaAusencia)?new Date(i.FechaAusencia).toLocaleDateString('es-ES'):''}</div>
-      <div class="hist-comment">${i.Comentarios||'Sin comentario'}</div></div></div>`).join('');
+    const sorted = items.filter(i=>i.FechaAusencia).sort((a,b)=> b.FechaAusencia.localeCompare(a.FechaAusencia)).slice(0,5);
+    document.getElementById('historialList').innerHTML = sorted.map(i=>{
+      const fl = fechaLocal(i.FechaAusencia);
+      return `<div class="historial-item"><div class="hist-icon">📅</div>
+      <div><div class="hist-date">${fl ? new Date(fl + 'T12:00:00').toLocaleDateString('es-ES') : ''}</div>
+      <div class="hist-comment">${i.Comentarios||'Sin comentario'}</div></div></div>`;
+    }).join('');
   } catch(e) {}
 }
 
@@ -501,10 +427,17 @@ async function guardar() {
     if (motivo && nota) comentarioFinal = `${motivo} - ${nota}`;
     else if (motivo) comentarioFinal = motivo;
     else comentarioFinal = nota;
-    await spUpdate(state.ausenteActual.Id, {
-      Comentarios: comentarioFinal,
-      Gestionado: state.gestionado
+    const r = await fetch(`${API_BASE}/guardar`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fecha: state.ausenteActual.FechaAusencia,
+        legajo: String(state.ausenteActual.Empleado),
+        Comentarios: comentarioFinal,
+        Gestionado: state.gestionado
+      })
     });
+    if (!r.ok) throw new Error('API GUARDAR ' + r.status);
     showToast('Guardado correctamente');
     await cargarAusentes();
     const esEscritorio = window.matchMedia('(min-width: 900px)').matches;
