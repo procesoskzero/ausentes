@@ -189,6 +189,7 @@
       <div class="stats">
         <div class="stat"><div class="num" id="countAusentes">0</div><div class="lbl">Ausentes hoy</div></div>
         <div class="stat"><div class="num" id="countGestionados">0</div><div class="lbl">Justificados</div></div>
+        <div class="stat"><div class="num" id="countPresentes">—</div><div class="lbl">Presentes</div></div>
       </div>
     </div>
     <div id="listaAusentes"></div>
@@ -254,7 +255,7 @@ const SECTORES_T1 = ['PLAYA','EVISCERACION','EMPAQUE','SALA DE CORTES','SALA DE 
 const SECTORES_T2 = ['PLAYA - NOCTURNO','EVISCERACION - NOCTURNO','EMPAQUE - NOCTURNO','SALA DE CORTES - NOCTURNO','SALA DE PROCESOS - NOCTURNO','LIMPIEZA'];
 const ICON = s => s.substring(0,2);
 
-let state = { turno:1, sectorActual:null, ausenteActual:null, ausentes:[], screens:['home'], gestionado:false };
+let state = { turno:1, sectorActual:null, ausenteActual:null, ausentes:[], dotacion:null, screens:['home'], gestionado:false };
 
 // ============ AUTH ============
 async function init() {
@@ -308,6 +309,7 @@ async function cargarAusentes() {
     if (!r.ok) throw new Error('API ' + r.status);
     const data = await r.json();
     state.ausentes = data.value || [];
+    state.dotacion = (data.dotacion !== undefined && data.dotacion !== null) ? Number(data.dotacion) : null;
     renderLista();
     await autoMarcarFaltas();
   } catch(e) {
@@ -339,6 +341,7 @@ function renderLista() {
   }).length;
   document.getElementById('countAusentes').textContent = lista.length;
   document.getElementById('countGestionados').textContent = conMotivo;
+  document.getElementById('countPresentes').textContent = state.dotacion !== null ? Math.max(0, state.dotacion - lista.length) : '—';
   if (lista.length===0) { document.getElementById('listaAusentes').innerHTML = `<div class="empty"><p>No hay ausentes para esta fecha y sector</p></div>`; return; }
   document.getElementById('listaAusentes').innerHTML = lista.map((it,idx)=>{
     const com = (it.Comentarios||'').trim();
